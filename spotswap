@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Toggle Spotify playback between this Mac and its Sonos pair.
+# Requires authenticated spotify_player, soco-cli, and python3.
+# Sonos must retain a Spotify session previously selected in Spotify's picker.
+# Usage: spotswap
+set -euo pipefail
+
+local_device="mini5"
+sonos_room="Play Pair"
+
+if [[ $# -ne 0 ]]; then
+  echo "Usage: spotswap" >&2
+  exit 2
+fi
+
+for dependency in spotify_player sonos python3; do
+  if ! command -v "$dependency" >/dev/null 2>&1; then
+    echo "Required command not found: $dependency" >&2
+    exit 1
+  fi
+done
+
+# Playback state includes restricted Sonos devices omitted by the devices list.
+refresh_playback() {
+  local playback
+  playback=$(spotify_player -o api_rate_limit_retries=0 get key playback |
+    python3 -c '
+import json, sys
+try:
+    playback = json.load(sys.stdin)
+    device = (playback or {}).get("device") or {}
+    name = device.get("name")
+    playing = (playback or {}).get("is_playing")
+    if not isinstance(name, str) or not name or "\n" in name:
+        raise ValueError("No selected Spotify output. Open Spotify and select a device first.")
+    if not isinstance(playing, bool):
+        raise ValueError("Spotify did not report its playback state.")
+    print(name)
+    print("playing" if playing else "paused")
+except (ValueError, TypeError, AttributeError) as error:
+    print(f"Cannot read Spotify playback: {error}", file=sys.stderr)
+    sys.exit(1)
+')
+  current_device=${playback%$'\n'*}
+  playback_state=${playback##*$'\n'}
+}
+
+refresh_playback
+original_state=$playback_state
+
+case "$current_device" in
+  "$local_device")
+    target=$sonos_room
+    if [[ "$(sonos -l "$sonos_room" get_channel)" != "Spotify" ]]; then
+      echo "Select '$sonos_room' in Spotify once to establish its Spotify session, then retry." >&2
+      exit 1
+    fi
+    sonos -l "$sonos_room" play
+    ;;
+  "$sonos_room")
+    target=$local_device
+    spotify_player -o api_rate_limit_retries=0 connect --name "$local_device" >/dev/null
+    ;;
+  *)
+    echo "Spotify is on '$current_device'; expected '$local_device' or '$sonos_room'." >&2
+    exit 1
+    ;;
+esac
+
+# Connections settle asynchronously. Preserve whether playback was paused.
+adjusted=false
+for attempt in {1..10}; do
+  refresh_playback
+  if [[ "$current_device" == "$target" ]]; then
+    if [[ "$playback_state" == "$original_state" ]]; then
+      echo "Spotify output: $target ($playback_state)"
+      exit 0
+    fi
+    if [[ "$adjusted" == false ]]; then
+      action=play
+      [[ "$original_state" == paused ]] && action=pause
+      if [[ "$target" == "$sonos_room" ]]; then
+        sonos -l "$sonos_room" "$action"
+      else
+        spotify_player -o api_rate_limit_retries=0 playback "$action" >/dev/null
+      fi
+      adjusted=true
+    fi
+  fi
+  sleep 1
+done
+
+echo "Switch to '$target' was not confirmed; Spotify reports '$current_device' ($playback_state)." >&2
+echo "If Sonos lost its Spotify session, select '$sonos_room' in Spotify's device picker once." >&2
+exit 1
