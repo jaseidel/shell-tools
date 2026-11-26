@@ -3,9 +3,11 @@
 input=$(cat)
 
 # One jq call, tab-free: emit fields on separate lines via unit separator.
-IFS=$'\x1f' read -r cwd model effort fast pmode five week ctxsize remain cost < <(
+IFS=$'\x1f' read -r cwd projdir sbx model effort fast pmode five week ctxsize remain cost < <(
   printf '%s' "$input" | jq -r '[
     (.workspace.current_dir // .cwd // ""),
+    (.workspace.project_dir // ""),
+    (.sandbox.enabled // .sandbox_enabled // "" | tostring),
     (.model.display_name // ""),
     (.effort.level // ""),
     (if .fast_mode == true then "1" else "" end),
@@ -71,6 +73,21 @@ if [ -n "$cwd" ] && [ -d "$cwd" ]; then
     [ -n "$s" ] && parts+=("$(printf '\033[%sm[%s]\033[0m' "$yel" "$s")")
   fi
 fi
+
+# sandbox (only shown when enabled). Use the status line input if it reports
+# it; otherwise take sandbox.enabled from the highest-precedence settings file
+# that sets it: managed > project local > project > user.
+if [ -z "$sbx" ]; then
+  pd=${projdir:-$cwd}
+  for f in "/Library/Application Support/ClaudeCode/managed-settings.json" \
+           "$pd/.claude/settings.local.json" "$pd/.claude/settings.json" \
+           "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"; do
+    [ -f "$f" ] || continue
+    v=$(jq -r 'if .sandbox.enabled == null then "" else (.sandbox.enabled|tostring) end' "$f" 2>/dev/null)
+    [ -n "$v" ] && { sbx=$v; break; }
+  done
+fi
+[ "$sbx" = "true" ] && add '1;38;2;158;206;106' "sandbox"   # bold #9ece6a
 
 # model-with-reasoning
 if [ -n "$model" ]; then
