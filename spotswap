@@ -45,8 +45,16 @@ except (ValueError, TypeError, AttributeError) as error:
   playback_state=${playback##*$'\n'}
 }
 
+# Current track progress in ms (empty if unavailable).
+get_progress() {
+  spotify_player -o api_rate_limit_retries=0 get key playback 2>/dev/null |
+    python3 -c 'import json,sys; print(int((json.load(sys.stdin) or {}).get("progress_ms") or 0))' 2>/dev/null || true
+}
+
 refresh_playback
 original_state=$playback_state
+start_progress=$(get_progress)
+start_time=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 case "$current_device" in
   "$local_device")
@@ -69,9 +77,22 @@ esac
 
 # Connections settle asynchronously. Preserve whether playback was paused.
 adjusted=false
+seek_done=false
 for attempt in {1..10}; do
   refresh_playback
   if [[ "$current_device" == "$target" ]]; then
+    if [[ "$target" == "$local_device" && "$seek_done" == false ]]; then
+      # Connect handoff can restart the track; restore the pre-switch position.
+      seek_done=true
+      now=$(python3 -c 'import time; print(int(time.time()*1000))')
+      expected=$start_progress
+      [[ "$original_state" == playing ]] && expected=$((start_progress + now - start_time))
+      cur_progress=$(get_progress)
+      delta=$((expected - cur_progress))
+      if [[ -n "$cur_progress" && ${delta#-} -gt 3000 ]]; then
+        spotify_player -o api_rate_limit_retries=0 playback seek "$delta" >/dev/null || true
+      fi
+    fi
     if [[ "$playback_state" == "$original_state" ]]; then
       echo "Spotify output: $target ($playback_state)"
       exit 0
