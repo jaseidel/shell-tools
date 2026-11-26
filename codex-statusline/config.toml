@@ -1,0 +1,10 @@
+# Merge these settings into the corresponding tables in ~/.codex/config.toml.
+[features]
+tui_extensions_statusline = true
+
+[tui]
+status_line_provider = { server = "starship-statusline", tool = "statusline" }
+
+[mcp_servers.starship-statusline]
+command = "python3"
+args = ["-u", "/absolute/path/to/shell-tools/codex-statusline/statusline.py"]
