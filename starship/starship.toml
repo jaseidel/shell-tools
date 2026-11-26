@@ -1,0 +1,33 @@
+format = "$custom$directory$git_branch$git_status$cmd_duration$character"
+
+[custom.environment]
+command = "hostname | sed -E 's/^coder-[^-]+-([^-]+)-.*/\\1/'"
+when = "true"
+format = "[$output](bold #bb9af7) "
+
+[directory]
+truncation_length = 2
+truncate_to_repo = false
+format = "[$path](bold #7aa2f7) "
+
+[git_branch]
+format = "[$symbol$branch]($style) "
+style = "bold #bb9af7"
+
+[git_status]
+format = '([\[$all_status$ahead_behind\]]($style) )'
+style = "bold #e0af68"
+conflicted = "=$count"
+ahead = "⇡${count}"
+behind = "⇣${count}"
+diverged = "⇕⇡${ahead_count}⇣${behind_count}"
+staged = "[+$count](green)"
+modified = "[!$count](bold #e0af68)"
+untracked = "[?$count](#f7768e)"
+stashed = "≡"
+deleted = "✘$count"
+renamed = "»$count"
+
+[character]
+success_symbol = "[❯](bold #9ece6a) "
+error_symbol = "[❯](bold #f7768e) "
