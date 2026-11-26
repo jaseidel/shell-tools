@@ -116,7 +116,14 @@ def render(state):
     if model.get("service_tier") in ("fast", "priority"):
         add("Fast", "status-mode")
     add(thread.get("permissions", {}).get("display_name"), "status-mode")
-    add(thread.get("approval", {}).get("policy"), "status-mode")
+    approval = thread.get("approval", {})
+    approval_label = approval.get("policy")
+    if approval_label == "on-request":
+        approval_label = {
+            "auto-review": "Approve for me",
+            "user": "Ask for approval",
+        }.get(approval.get("reviewer"), approval_label)
+    add(approval_label, "status-mode")
 
     # Codex can report separate limit buckets for different models.
     limits = state.get("account", {}).get("rate_limits", [])
