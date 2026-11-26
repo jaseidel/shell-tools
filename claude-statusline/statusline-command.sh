@@ -3,11 +3,12 @@
 input=$(cat)
 
 # One jq call, tab-free: emit fields on separate lines via unit separator.
-IFS=$'\x1f' read -r cwd model effort pmode five week ctxsize remain cost < <(
+IFS=$'\x1f' read -r cwd model effort fast pmode five week ctxsize remain cost < <(
   printf '%s' "$input" | jq -r '[
     (.workspace.current_dir // .cwd // ""),
     (.model.display_name // ""),
     (.effort.level // ""),
+    (if .fast_mode == true then "1" else "" end),
     (.permission_mode // .permissionMode // ""),
     (.rate_limits.five_hour.used_percentage // "" | if type=="number" then (100-.|floor|tostring) else "" end),
     (.rate_limits.seven_day.used_percentage // "" | if type=="number" then (100-.|floor|tostring) else "" end),
@@ -76,6 +77,9 @@ if [ -n "$model" ]; then
   m="$model"; [ -n "$effort" ] && m="$m $effort"
   add 34 "$m"
 fi
+
+# fast mode (only shown when enabled)
+[ -n "$fast" ] && add '38;2;255;120;20' "↯ fast"
 
 # permissions / approval-mode (only if exposed)
 add 33 "$pmode"
