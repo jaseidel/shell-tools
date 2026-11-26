@@ -1,144 +1,152 @@
 #!/bin/bash
-# Antigravity CLI statusLine matching Codex CLI and Claude Code status lines.
-input=$(cat)
+# Low-latency Antigravity CLI statusLine matching Codex CLI and Claude Code.
+# Leaves out features Antigravity does not expose (e.g. fast_mode) or redundant
+# TUI chrome (idle/working spinner, subagent/task counters, settings.json scans).
 
-# Single jq call, unit-separator delimited (no tab collapsing).
-IFS=$'\x1f' read -r cwd model vcs_branch sandbox cycle_mode state confirm week five other_quota ctxsize remain running_agents total_agents tasks cost < <(
-  printf '%s' "$input" | jq -r '
-    def clamp_pct(v): (v | floor | if . < 0 then 0 elif . > 100 then 100 else . end | tostring);
-    def family:
-      ((.model.id // .model.display_name // "") | ascii_downcase) as $m |
-      if ($m | contains("gemini")) then "gemini"
-      elif ($m | contains("claude")) then "claude"
-      elif ($m | contains("gpt")) then "gpt"
-      else "" end;
+ESC=$'\033'
+RST="${ESC}[0m"
+SEP="${ESC}[90m · ${RST}"
+out=""
 
-    (.model.display_name // .model.id // "") as $mname |
-    (.model.effort // "") as $meff |
+add() {
+  [ -z "$2" ] && return
+  local seg="${ESC}[$1m$2${RST}"
+  if [ -z "$out" ]; then out="$seg"; else out+="${SEP}${seg}"; fi
+}
+
+add_raw() {
+  [ -z "$1" ] && return
+  if [ -z "$out" ]; then out="$1"; else out+="${SEP}$1"; fi
+}
+
+# Single jq call directly on stdin (no cat, no regex compilation, no disk I/O).
+IFS=$'\x1f' read -r cwd vcs_branch vcs_dirty sbx model cycle_mode confirm week five other_quota ctx_sz remain cost < <(
+  jq -r '
+    def clamp_pct: floor | if . < 0 then 0 elif . > 100 then 100 else . end | tostring;
+    (if (.model | type == "object") then .model else {} end) as $m |
+    (($m.id // $m.display_name // "") | ascii_downcase) as $mid |
+    (if ($mid | contains("carbon")) then "carbon"
+     elif ($mid | contains("neon")) then "neon"
+     elif ($mid | contains("argon")) then "argon"
+     elif ($mid | contains("hydrogen")) then "hydrogen"
+     elif ($mid | contains("flash")) then "flash"
+     elif ($mid | contains("pro")) then "pro"
+     else "" end) as $tr |
+    (if ($mid | contains("gemini")) then "gemini"
+     elif ($mid | contains("claude")) then "claude"
+     elif ($mid | contains("gpt")) then "gpt"
+     else "" end) as $fam |
+
+    ($m.display_name // $m.id // "") as $mname |
+    (($m.effort // "") | if type == "string" then ascii_downcase else "" end) as $meff |
+    ($mname | ascii_downcase) as $mlow |
     (if $mname != "" and $meff != ""
-        and (($mname | ascii_downcase | contains("(" + ($meff | ascii_downcase) + ")")) | not)
-        and (($mname | ascii_downcase | endswith(" " + ($meff | ascii_downcase))) | not)
+        and (($mlow | endswith(" " + $meff)) | not)
+        and (($mlow | contains("(" + $meff + ")")) | not)
      then "\($mname) \($meff)"
      else $mname end) as $model_disp |
 
-    (family) as $fam |
     ((.quota // {}) | to_entries | map(select((.value.disabled // false | not) and (.value.remaining_fraction | type == "number")))) as $all_q |
+    (if $tr != "" then ($all_q | map(select(.key | ascii_downcase | contains($tr)))) else [] end) as $tier_q |
     (if $fam != "" then ($all_q | map(select(.key | ascii_downcase | contains($fam)))) else [] end) as $fam_q |
-    (if ($fam_q | length) > 0 then $fam_q else $all_q end) as $q |
+    (if ($tier_q | length) > 0 then $tier_q elif ($fam_q | length) > 0 then $fam_q else $all_q end) as $q |
 
-    ($q | map(select((.key | test("weekly|7d|seven"; "i")) or ((.value.reset_in_seconds | type == "number") and .value.reset_in_seconds > 86400))) | min_by(.value.remaining_fraction) | .value.remaining_fraction // null) as $week_f |
-    ($q | map(select((.key | test("5h|five|short|hourly"; "i")) or ((.value.reset_in_seconds | type == "number") and .value.reset_in_seconds <= 21600 and (.key | test("weekly|7d|seven"; "i") | not)))) | min_by(.value.remaining_fraction) | .value.remaining_fraction // null) as $five_f |
+    ($q | map(select((.key | ascii_downcase | (contains("weekly") or contains("7d") or contains("seven"))) or ((.value.reset_in_seconds // 0) > 86400))) | min_by(.value.remaining_fraction) | .value.remaining_fraction) as $week_f |
+    ($q | map(select(((.key | ascii_downcase | (contains("5h") or contains("five") or contains("hourly") or contains("short"))) or (((.value.reset_in_seconds // 999999) <= 21600) and ((.key | ascii_downcase | (contains("weekly") or contains("7d") or contains("seven"))) | not))))) | min_by(.value.remaining_fraction) | .value.remaining_fraction) as $five_f |
     (if $week_f == null and $five_f == null and ($q | length) > 0 then ($q | min_by(.value.remaining_fraction) | .value.remaining_fraction) else null end) as $other_f |
 
-    (if (.context_window.remaining_percentage | type == "number") then clamp_pct(.context_window.remaining_percentage)
-     elif (.context_window.used_percentage | type == "number") then clamp_pct(100 - .context_window.used_percentage)
+    (.context_window.context_window_size // 0) as $csz |
+    (if ($csz | type == "number") and $csz > 0 then
+       (if $csz >= 1000000 then "\(($csz / 1000000 | floor))M" else "\(($csz / 1000 | floor))K" end)
+     else "" end) as $ctx_disp |
+    (if (.context_window.remaining_percentage | type == "number") then (.context_window.remaining_percentage | clamp_pct)
+     elif (.context_window.used_percentage | type == "number") then ((100 - .context_window.used_percentage) | clamp_pct)
      else "" end) as $rem |
-
-    (if (.subagents | type == "array") then (.subagents | map(select(.status == "running")) | length) else 0 end) as $run_sub |
-    (if (.subagents | type == "array") then (.subagents | length) else 0 end) as $tot_sub |
 
     [
       (.workspace.current_dir // .cwd // ""),
-      $model_disp,
       (.vcs.branch // ""),
-      (if .sandbox.enabled == true then "1" else "" end),
+      (if .vcs.dirty == true then "1" else "" end),
+      (if .sandbox == true or ((.sandbox | type == "object") and .sandbox.enabled == true) then "1" else "" end),
+      $model_disp,
       (.cycle_mode // ""),
-      (.agent_state // ""),
       (if .tool_confirmation_pending == true then "1" else "" end),
-      (if $week_f != null then clamp_pct($week_f * 100) else "" end),
-      (if $five_f != null then clamp_pct($five_f * 100) else "" end),
-      (if $other_f != null then clamp_pct($other_f * 100) else "" end),
-      (.context_window.context_window_size // "" | tostring),
+      (if $week_f != null then (($week_f * 100) | clamp_pct) else "" end),
+      (if $five_f != null then (($five_f * 100) | clamp_pct) else "" end),
+      (if $other_f != null then (($other_f * 100) | clamp_pct) else "" end),
+      $ctx_disp,
       $rem,
-      (if $run_sub > 0 then ($run_sub | tostring) else "" end),
-      (if $tot_sub > 0 then ($tot_sub | tostring) else "" end),
-      (if (.task_count | type == "number") and .task_count > 0 then (.task_count | tostring) else "" end),
-      (.cost.total_usd // "" | if type == "number" then tostring else "" end)
+      (if (.cost.total_usd | type == "number") then (.cost.total_usd | tostring) else "" end)
     ] | join("\u001f")
   ' 2>/dev/null
 )
 
-C() { printf '\033[%sm%s\033[0m' "$1" "$2"; }
-parts=()
-add() { [ -n "$2" ] && parts+=("$(C "$1" "$2")"); }
-
-# hostname
-add 90 "$(hostname -s 2>/dev/null)"
+# hostname (zero-fork shell variable; fallback only if unset)
+host="${HOSTNAME%%.*}"
+[ -z "$host" ] && host=$(hostname -s 2>/dev/null)
+add 90 "$host"
 
 # current-dir (~ shortened)
 [ -z "$cwd" ] && cwd=$PWD
-short="${cwd/#$HOME/~}"
-add 36 "$short"
+add 36 "${cwd/#$HOME/~}"
 
-# git-branch + git-status + branch-changes
+# git-branch + git-status (formatted directly in awk to avoid subshell forks)
 if [ -n "$cwd" ] && [ -d "$cwd" ]; then
-  git_info=$(git --no-optional-locks -C "$cwd" status --porcelain=v2 --branch 2>/dev/null | awk '
-    /^# branch\.oid / { oid=$3 }
-    /^# branch\.head / { head=$3 }
-    /^# branch\.ab / {
-      ahead=substr($3, 2)+0
-      behind=substr($4, 2)+0
-    }
-    /^[12] / {
-      x=substr($2, 1, 1); y=substr($2, 2, 1)
-      if (x != ".") staged++
-      if (y != ".") modified++
-    }
-    /^u / { conflicted++ }
-    /^\? / { untracked++ }
-    END {
-      if (head == "") exit
-      if (head == "(detached)") head = (oid != "" && oid != "(initial)") ? substr(oid, 1, 7) : "detached"
-      printf "%s\037%d\037%d\037%d\037%d\037%d\037%d", head, ahead+0, behind+0, conflicted+0, staged+0, modified+0, untracked+0
-    }
-  ')
-  branch=""
-  ahead=0; behind=0; conflicted=0; staged=0; modified=0; untracked=0
-  if [ -n "$git_info" ]; then
-    IFS=$'\x1f' read -r branch ahead behind conflicted staged modified untracked <<< "$git_info"
+  IFS= read -r gseg < <(
+    git --no-optional-locks -C "$cwd" status --porcelain=v2 --branch --show-stash 2>/dev/null | awk '
+      /^# branch\.oid /  { oid=$3 }
+      /^# branch\.head / { head=$3 }
+      /^# branch\.ab /   { ahead=substr($3,2)+0; behind=substr($4,2)+0 }
+      /^# stash /        { stash=1 }
+      /^u /              { conflicted++ }
+      /^\? /             { untracked++ }
+      /^[12] /           {
+        x=substr($2,1,1); y=substr($2,2,1)
+        if (x=="R" || y=="R") renamed++
+        if (x=="D" || y=="D") deleted++
+        if (y=="M" || y=="T") modified++
+        if (x=="M" || x=="A" || x=="C" || x=="T") staged++
+      }
+      END {
+        if (head=="") exit
+        if (head=="(detached)") head=(oid!="" && oid!="(initial)") ? substr(oid,1,7) : "detached"
+        esc="\033"; rst=esc "[0m"; yel=esc "[1;38;2;224;175;104m"
+        out=esc "[1;38;2;187;154;247m\356\202\240 " head rst
+        s=""
+        if (conflicted > 0) s = s "=" conflicted
+        if (stash > 0)      s = s "\342\211\241"
+        if (deleted > 0)    s = s "\342\234\230" deleted
+        if (renamed > 0)    s = s "\302\273" renamed
+        if (modified > 0)   s = s yel "!" modified
+        if (staged > 0)     s = s rst esc "[32m+" staged rst yel
+        if (untracked > 0)  s = s rst esc "[38;2;247;118;142m?" untracked rst yel
+        if (ahead > 0 && behind > 0) s = s "\342\207\225\342\207\241" ahead "\342\207\243" behind
+        else if (ahead > 0)          s = s "\342\207\241" ahead
+        else if (behind > 0)         s = s "\342\207\243" behind
+        if (s != "") out = out " " yel "[" s "]" rst
+        printf "%s\n", out
+      }'
+  )
+  if [ -n "$gseg" ]; then
+    add_raw "$gseg"
   elif [ -n "$vcs_branch" ]; then
-    branch="$vcs_branch"
-  fi
-  if [ -n "$branch" ]; then
-    gseg=$(C 35 "$branch")
-    [ "$ahead" -gt 0 ] 2>/dev/null && gseg="$gseg $(C 36 "↑$ahead")"
-    [ "$behind" -gt 0 ] 2>/dev/null && gseg="$gseg $(C 33 "↓$behind")"
-    [ "$conflicted" -gt 0 ] 2>/dev/null && gseg="$gseg $(C 31 "!$conflicted")"
-    [ "$staged" -gt 0 ] 2>/dev/null && gseg="$gseg $(C 32 "+$staged")"
-    [ "$modified" -gt 0 ] 2>/dev/null && gseg="$gseg $(C 33 "~$modified")"
-    [ "$untracked" -gt 0 ] 2>/dev/null && gseg="$gseg $(C 90 "?$untracked")"
-    parts+=("$gseg")
-    stat=$(git --no-optional-locks -C "$cwd" diff HEAD --numstat 2>/dev/null \
-      | awk '{a+=$1;d+=$2} END{if(NR>0) printf "%d %d",a,d}')
-    if [ -n "$stat" ]; then
-      set -- $stat
-      parts+=("$(C 32 "+$1")$(C 90 /)$(C 31 "-$2")")
-    fi
+    gseg="${ESC}[1;38;2;187;154;247m"$'\xee\x82\xa0 '"${vcs_branch}${RST}"
+    [ -n "$vcs_dirty" ] && gseg+=" ${ESC}[1;38;2;224;175;104m[!]${RST}"
+    add_raw "$gseg"
   fi
 fi
+
+# sandbox (only shown when enabled in statusLine payload)
+[ -n "$sbx" ] && add '1;38;2;158;206;106' "sandbox"
 
 # model-with-reasoning
 add 34 "$model"
 
-# permissions / approval-mode
-[ -n "$sandbox" ] && add 33 "sandbox"
+# execution & approval mode
 add 33 "$cycle_mode"
+[ -n "$confirm" ] && add 33 "Ask for approval"
 
-# run-state
-if [ -n "$confirm" ]; then
-  add 33 "approval"
-elif [ -n "$state" ]; then
-  case "$state" in
-    idle) add 90 "idle" ;;
-    working|thinking) add 36 "$state" ;;
-    tool_use) add 36 "tool" ;;
-    reviewing) add 33 "reviewing" ;;
-    error) add 31 "error" ;;
-    *) add 90 "$state" ;;
-  esac
-fi
-
-# weekly / five-hour limit (percent left)
+# weekly / five-hour quota (percent left)
 [ -n "$week" ] && add 33 "weekly ${week}%"
 [ -n "$five" ] && add 33 "5h ${five}%"
 if [ -z "$week" ] && [ -z "$five" ] && [ -n "$other_quota" ]; then
@@ -146,28 +154,15 @@ if [ -z "$week" ] && [ -z "$five" ] && [ -n "$other_quota" ]; then
 fi
 
 # context window size / remaining
-if [ -n "$ctxsize" ] && [ "$ctxsize" -gt 0 ] 2>/dev/null; then
-  if [ "$ctxsize" -ge 1000000 ]; then sz="$((ctxsize/1000000))M"; else sz="$((ctxsize/1000))K"; fi
-  add 90 "ctx $sz"
-fi
+[ -n "$ctx_sz" ] && add 90 "ctx $ctx_sz"
 if [ -n "$remain" ]; then
   col=32; [ "$remain" -lt 50 ] && col=33; [ "$remain" -lt 20 ] && col=31
-  add $col "${remain}% left"
+  add "$col" "${remain}% left"
 fi
 
-# task-progress (active subagents / background tasks)
-[ -n "$running_agents" ] && add 36 "agents ${running_agents}/${total_agents}"
-[ -n "$tasks" ] && add 36 "tasks ${tasks}"
-
-# estimated-thread-cost
+# estimated session cost
 if [ -n "$cost" ]; then
-  cost_fmt=$(LC_NUMERIC=C printf '%.2f' "$cost" 2>/dev/null)
-  [ -n "$cost_fmt" ] && add 32 "\$${cost_fmt}"
+  LC_NUMERIC=C printf -v cost_fmt '%.2f' "$cost" 2>/dev/null && add 32 "\$${cost_fmt}"
 fi
 
-sep=$(C 90 ' · ')
-out=""
-for p in "${parts[@]}"; do
-  if [ -z "$out" ]; then out="$p"; else out="$out$sep$p"; fi
-done
 printf '%s' "$out"
