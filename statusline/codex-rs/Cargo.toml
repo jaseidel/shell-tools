@@ -1,0 +1,10 @@
+[package]
+name = "codex-statusline"
+version = "0.1.0"
+edition = "2021"
+description = "Git status and session details for the Codex CLI footer"
+publish = false
+
+[dependencies]
+libc = "0.2"
+serde_json = "1"
