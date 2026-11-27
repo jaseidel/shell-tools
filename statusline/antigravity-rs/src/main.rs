@@ -11,6 +11,11 @@ use std::process::{Child, Command, Stdio};
 
 const RST: &str = "\x1b[0m";
 const YEL: &str = "1;38;2;224;175;104"; // bold #e0af68
+const SEP: &str = "\x1b[90m · \x1b[0m";
+const SEP_WIDTH: usize = 3;
+/// Keep rows at least this many columns narrower than the terminal so TUI
+/// horizontal padding does not truncate or soft-wrap a row.
+const EDGE_MARGIN: usize = 4;
 
 fn main() {
     let mut raw = String::new();
@@ -52,7 +57,7 @@ fn main() {
     }
 
     if let Some(w) = f.week {
-        add(&mut parts, "33", &format!("weekly {w}%"));
+        add(&mut parts, "33", &format!("Wk {w}%"));
     }
     if let Some(h) = f.five {
         add(&mut parts, "33", &format!("5h {h}%"));
@@ -63,9 +68,6 @@ fn main() {
         }
     }
 
-    if !f.ctx_sz.is_empty() {
-        add(&mut parts, "90", &format!("ctx {}", f.ctx_sz));
-    }
     if let Some(r) = f.remain {
         let col = if r < 20 {
             "31"
@@ -81,7 +83,8 @@ fn main() {
         add(&mut parts, "32", &format!("${c}"));
     }
 
-    let out = parts.join("\x1b[90m · \x1b[0m");
+    let width = wrap_width(f.term_width, env::var("COLUMNS").ok().as_deref());
+    let out = layout(&parts, width);
     let mut stdout = io::stdout().lock();
     let _ = stdout.write_all(out.as_bytes());
     let _ = stdout.flush();
@@ -99,9 +102,9 @@ struct Fields {
     week: Option<i64>,
     five: Option<i64>,
     other_quota: Option<i64>,
-    ctx_sz: String,
     remain: Option<i64>,
     cost: Option<String>,
+    term_width: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -224,17 +227,6 @@ impl Fields {
             None
         };
 
-        let ctx_sz = match p(&["context_window", "context_window_size"]).as_f64() {
-            Some(csz) if csz > 0.0 => {
-                if csz >= 1_000_000.0 {
-                    format!("{}M", (csz / 1_000_000.0).floor() as i64)
-                } else {
-                    format!("{}K", (csz / 1000.0).floor() as i64)
-                }
-            }
-            _ => String::new(),
-        };
-
         let remain = p(&["context_window", "remaining_percentage"])
             .as_f64()
             .map(clamp_pct)
@@ -254,6 +246,16 @@ impl Fields {
             format!("{clean:.2}")
         });
 
+        let term_width = p(&["terminal_width"])
+            .as_u64()
+            .map(|n| n as usize)
+            .or_else(|| {
+                p(&["terminal_width"])
+                    .as_f64()
+                    .filter(|&n| n.is_finite() && n > 0.0)
+                    .map(|n| n.floor() as usize)
+            });
+
         Fields {
             cwd: alt(&[p(&["workspace", "current_dir"]), p(&["cwd"])]),
             vcs_branch: alt(&[p(&["vcs", "branch"])]),
@@ -265,11 +267,67 @@ impl Fields {
             week: week_f.map(|f| clamp_pct(f * 100.0)),
             five: five_f.map(|f| clamp_pct(f * 100.0)),
             other_quota: other_f.map(|f| clamp_pct(f * 100.0)),
-            ctx_sz,
             remain,
             cost,
+            term_width,
         }
     }
+}
+
+/// Column budget per status row, preferring `terminal_width` from Antigravity
+/// CLI's JSON payload and falling back to `COLUMNS`. `None` (unset, 0, invalid,
+/// or too narrow) keeps output on a single unwrapped line.
+fn wrap_width(json_width: Option<usize>, columns: Option<&str>) -> Option<usize> {
+    let cols = json_width
+        .filter(|&n| n > 0)
+        .or_else(|| columns?.trim().parse::<usize>().ok().filter(|&n| n > 0))?;
+    (cols > EDGE_MARGIN).then(|| cols - EDGE_MARGIN)
+}
+
+/// Terminal columns a segment occupies: ANSI SGR sequences stripped, wide
+/// characters counted as two.
+fn visible_width(s: &str) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    let mut w = 0;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // Skip `ESC [ params final-byte`.
+            if chars.next() == Some('[') {
+                for c in chars.by_ref() {
+                    if ('\x40'..='\x7e').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        w += c.width().unwrap_or(0);
+    }
+    w
+}
+
+/// Join segments with the separator, starting a new row whenever the next
+/// segment would not fit in `width` columns. Rows never begin or end with
+/// a separator; a segment wider than `width` gets a row of its own.
+fn layout(parts: &[String], width: Option<usize>) -> String {
+    let Some(width) = width else { return parts.join(SEP) };
+    let mut out = String::new();
+    let mut line_w = 0;
+    for p in parts {
+        let w = visible_width(p);
+        if out.is_empty() {
+            line_w = w;
+        } else if line_w + SEP_WIDTH + w <= width {
+            out.push_str(SEP);
+            line_w += SEP_WIDTH + w;
+        } else {
+            out.push('\n');
+            line_w = w;
+        }
+        out.push_str(p);
+    }
+    out
 }
 
 fn clamp_pct(v: f64) -> i64 {
@@ -507,7 +565,8 @@ mod tests {
                 "gemini-neon-disabled": {"remaining_fraction": 0.01, "reset_in_seconds": 3600, "disabled": true}
             },
             "context_window": {"context_window_size": 1048576, "used_percentage": 14.2},
-            "cost": {"total_usd": 0.4}
+            "cost": {"total_usd": 0.4},
+            "terminal_width": 120
         }));
         assert_eq!(f.cwd, "/repo");
         assert!(f.sandbox);
@@ -517,9 +576,51 @@ mod tests {
         assert_eq!(f.week, Some(65));
         assert_eq!(f.five, Some(77));
         assert_eq!(f.other_quota, None);
-        assert_eq!(f.ctx_sz, "1M");
         assert_eq!(f.remain, Some(85));
         assert_eq!(f.cost.as_deref(), Some("0.40"));
+        assert_eq!(f.term_width, Some(120));
+    }
+
+    fn seg(color: &str, text: &str) -> String {
+        format!("\x1b[{color}m{text}{RST}")
+    }
+
+    #[test]
+    fn width_budget() {
+        assert_eq!(wrap_width(None, None), None);
+        assert_eq!(wrap_width(Some(0), None), None);
+        assert_eq!(wrap_width(Some(4), None), None);
+        assert_eq!(wrap_width(None, Some("0")), None);
+        assert_eq!(wrap_width(None, Some("4")), None);
+        assert_eq!(wrap_width(None, Some("junk")), None);
+        assert_eq!(wrap_width(None, Some("120")), Some(116));
+        assert_eq!(wrap_width(Some(100), Some("120")), Some(96));
+    }
+
+    #[test]
+    fn visible_width_strips_ansi_and_counts_wide() {
+        assert_eq!(visible_width(&seg("1;38;2;187;154;247", "\u{e0a0} main")), 6);
+        assert_eq!(
+            visible_width("\x1b[1;38;2;187;154;247m\u{e0a0} dev\x1b[0m \x1b[1;38;2;224;175;104m[≡✘1\x1b[0m\x1b[32m+1\x1b[0m]"),
+            13
+        );
+        assert_eq!(visible_width("日本"), 4);
+        assert_eq!(visible_width(SEP), SEP_WIDTH);
+    }
+
+    #[test]
+    fn layout_wrapping() {
+        let parts: Vec<String> = ["aaaa", "bbbb", "cccc", "dddd"].iter().map(|t| seg("33", t)).collect();
+        assert_eq!(layout(&parts, None), parts.join(SEP));
+        assert_eq!(layout(&parts, Some(100)), parts.join(SEP));
+        // "aaaa · bbbb" is 11 columns; adding " · cccc" would make 18.
+        let two = format!("{}{SEP}{}\n{}{SEP}{}", parts[0], parts[1], parts[2], parts[3]);
+        assert_eq!(layout(&parts, Some(11)), two);
+        assert_eq!(layout(&parts, Some(17)), two);
+        // Oversize segment gets its own row.
+        let big = vec![seg("33", "aa"), seg("36", "xxxxxxxxxxxx"), seg("33", "bb")];
+        assert_eq!(layout(&big, Some(8)), format!("{}\n{}\n{}", big[0], big[1], big[2]));
+        assert_eq!(layout(&[], Some(8)), "");
     }
 
     #[test]
