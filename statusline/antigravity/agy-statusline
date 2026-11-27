@@ -20,7 +20,7 @@ add_raw() {
 }
 
 # Single jq call directly on stdin (no cat, no regex compilation, no disk I/O).
-IFS=$'\x1f' read -r cwd vcs_branch vcs_dirty sbx model cycle_mode confirm week five other_quota ctx_sz remain cost < <(
+IFS=$'\x1f' read -r cwd vcs_branch vcs_dirty sbx model cycle_mode confirm week five other_quota remain cost < <(
   jq -r '
     def clamp_pct: floor | if . < 0 then 0 elif . > 100 then 100 else . end | tostring;
     (if (.model | type == "object") then .model else {} end) as $m |
@@ -55,10 +55,6 @@ IFS=$'\x1f' read -r cwd vcs_branch vcs_dirty sbx model cycle_mode confirm week f
     ($q | map(select(((.key | ascii_downcase | (contains("5h") or contains("five") or contains("hourly") or contains("short"))) or (((.value.reset_in_seconds // 999999) <= 21600) and ((.key | ascii_downcase | (contains("weekly") or contains("7d") or contains("seven"))) | not))))) | min_by(.value.remaining_fraction) | .value.remaining_fraction) as $five_f |
     (if $week_f == null and $five_f == null and ($q | length) > 0 then ($q | min_by(.value.remaining_fraction) | .value.remaining_fraction) else null end) as $other_f |
 
-    (.context_window.context_window_size // 0) as $csz |
-    (if ($csz | type == "number") and $csz > 0 then
-       (if $csz >= 1000000 then "\(($csz / 1000000 | floor))M" else "\(($csz / 1000 | floor))K" end)
-     else "" end) as $ctx_disp |
     (if (.context_window.remaining_percentage | type == "number") then (.context_window.remaining_percentage | clamp_pct)
      elif (.context_window.used_percentage | type == "number") then ((100 - .context_window.used_percentage) | clamp_pct)
      else "" end) as $rem |
@@ -74,7 +70,6 @@ IFS=$'\x1f' read -r cwd vcs_branch vcs_dirty sbx model cycle_mode confirm week f
       (if $week_f != null then (($week_f * 100) | clamp_pct) else "" end),
       (if $five_f != null then (($five_f * 100) | clamp_pct) else "" end),
       (if $other_f != null then (($other_f * 100) | clamp_pct) else "" end),
-      $ctx_disp,
       $rem,
       (if (.cost.total_usd | type == "number") then (.cost.total_usd | tostring) else "" end)
     ] | join("\u001f")
@@ -147,14 +142,13 @@ add 33 "$cycle_mode"
 [ -n "$confirm" ] && add 33 "Ask for approval"
 
 # weekly / five-hour quota (percent left)
-[ -n "$week" ] && add 33 "weekly ${week}%"
+[ -n "$week" ] && add 33 "Wk ${week}%"
 [ -n "$five" ] && add 33 "5h ${five}%"
 if [ -z "$week" ] && [ -z "$five" ] && [ -n "$other_quota" ]; then
   add 33 "quota ${other_quota}%"
 fi
 
-# context window size / remaining
-[ -n "$ctx_sz" ] && add 90 "ctx $ctx_sz"
+# context window remaining
 if [ -n "$remain" ]; then
   col=32; [ "$remain" -lt 50 ] && col=33; [ "$remain" -lt 20 ] && col=31
   add "$col" "${remain}% left"

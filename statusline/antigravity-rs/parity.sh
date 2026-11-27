@@ -74,6 +74,8 @@ cases=(
   "invalid|not json"
 )
 
+# Byte-identical checks run unwrapped: the bash script never wraps.
+unset COLUMNS
 fail=0
 for c in "${cases[@]}"; do
   name=${c%%|*}; json=${c#*|}
@@ -85,4 +87,22 @@ for c in "${cases[@]}"; do
     printf '  bash: %q\n  rust: %q\n' "$a" "$b"
   fi
 done
+
+# Wrapping (Rust only): both JSON terminal_width=90 and COLUMNS=90 must pack
+# rows within 90-4=86 columns and rejoin cleanly to the unwrapped line.
+wjson=$(full "$tmp/dirty")
+one=$(cd "$tmp/plain" && printf '%s' "$wjson" | "$bin")
+wjson_tw=$(full "$tmp/dirty" '{"terminal_width":90}')
+wrapped_tw=$(cd "$tmp/plain" && printf '%s' "$wjson_tw" | "$bin")
+wrapped_env=$(cd "$tmp/plain" && printf '%s' "$wjson" | COLUMNS=90 "$bin")
+rows=$(printf '%s\n' "$wrapped_tw" | wc -l | tr -d ' ')
+widest=$(printf '%s\n' "$wrapped_tw" | perl -CS -ne 's/\e\[[0-9;]*m//g; chomp; $m = length if length > $m; END { print $m + 0 }')
+rejoined=$(printf '%s' "$wrapped_tw" | perl -pe 's/\n/\e[90m · \e[0m/g')
+if [ "$rows" -gt 1 ] && [ "$widest" -le 86 ] && [ "$rejoined" == "$one" ] && [ "$wrapped_tw" == "$wrapped_env" ]; then
+  echo "ok    wrap-90 ($rows rows, widest $widest)"
+else
+  fail=1; echo "FAIL  wrap-90 ($rows rows, widest $widest)"
+fi
+
+[ -n "${SHOW:-}" ] && for d in dirty diverged detached; do printf "%s\n" "$(full "$tmp/$d" | "$bin")"; done
 exit $fail
