@@ -59,6 +59,8 @@ cases=(
   "invalid|not json"
 )
 
+# Byte-identical checks run unwrapped: the bash script never wraps.
+unset COLUMNS
 fail=0
 for c in "${cases[@]}"; do
   name=${c%%|*}; json=${c#*|}
@@ -70,5 +72,16 @@ for c in "${cases[@]}"; do
     printf '  bash: %q\n  rust: %q\n' "$a" "$b"
   fi
 done
+# Wrapping (Rust only): with COLUMNS=100 every row must fit in 100-4 columns,
+# and joining the rows back with the separator must give the unwrapped line.
+wjson=$(full "$tmp/dirty")
+one=$(cd "$tmp/plain" && printf '%s' "$wjson" | "$bin")
+wrapped=$(cd "$tmp/plain" && printf '%s' "$wjson" | COLUMNS=100 "$bin")
+rows=$(printf '%s\n' "$wrapped" | wc -l | tr -d ' ')
+widest=$(printf '%s\n' "$wrapped" | perl -CS -ne 's/\e\[[0-9;]*m//g; chomp; $m = length if length > $m; END { print $m + 0 }')
+rejoined=$(printf '%s' "$wrapped" | perl -pe 's/\n/\e[90m · \e[0m/g')
+if [ "$rows" -gt 1 ] && [ "$widest" -le 96 ] && [ "$rejoined" == "$one" ]; then echo "ok    wrap-100 ($rows rows, widest $widest)"
+else fail=1; echo "FAIL  wrap-100 ($rows rows, widest $widest)"; fi
+
 [ -n "${SHOW:-}" ] && for d in dirty ahead detached sbx; do printf "%s\n" "$(printf "{\"cwd\":\"%s\"}" "$tmp/$d" | "$bin")"; done
 exit $fail
