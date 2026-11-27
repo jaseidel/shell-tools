@@ -3,7 +3,7 @@
 input=$(cat)
 
 # One jq call, tab-free: emit fields on separate lines via unit separator.
-IFS=$'\x1f' read -r cwd projdir sbx model effort fast pmode five week ctxsize remain cost < <(
+IFS=$'\x1f' read -r cwd projdir sbx model effort fast pmode five week remain cost < <(
   printf '%s' "$input" | jq -r '[
     (.workspace.current_dir // .cwd // ""),
     (.workspace.project_dir // ""),
@@ -14,7 +14,6 @@ IFS=$'\x1f' read -r cwd projdir sbx model effort fast pmode five week ctxsize re
     (.permission_mode // .permissionMode // ""),
     (.rate_limits.five_hour.used_percentage // "" | if type=="number" then (100-.|floor|tostring) else "" end),
     (.rate_limits.seven_day.used_percentage // "" | if type=="number" then (100-.|floor|tostring) else "" end),
-    (.context_window.context_window_size // "" | tostring),
     (.context_window.remaining_percentage // "" | if type=="number" then (.|floor|tostring) else "" end),
     (.cost.total_cost_usd // "" | if type=="number" then (.*100|round/100|tostring) else "" end)
   ] | join("\u001f")' 2>/dev/null
@@ -102,14 +101,10 @@ fi
 add 33 "$pmode"
 
 # weekly / five-hour limit (percent left)
-[ -n "$week" ] && add 33 "weekly ${week}%"
+[ -n "$week" ] && add 33 "Wk ${week}%"
 [ -n "$five" ] && add 33 "5h ${five}%"
 
-# context window size / remaining
-if [ -n "$ctxsize" ] && [ "$ctxsize" -gt 0 ] 2>/dev/null; then
-  if [ "$ctxsize" -ge 1000000 ]; then sz="$((ctxsize/1000000))M"; else sz="$((ctxsize/1000))K"; fi
-  add 90 "ctx $sz"
-fi
+# context window remaining
 if [ -n "$remain" ]; then
   col=32; [ "$remain" -lt 50 ] && col=33; [ "$remain" -lt 20 ] && col=31
   add $col "${remain}% left"
