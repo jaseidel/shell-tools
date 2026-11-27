@@ -12,6 +12,11 @@ use std::process::{Child, Command, Stdio};
 const RST: &str = "\x1b[0m";
 const YEL: &str = "1;38;2;224;175;104"; // bold #e0af68
 const MANAGED_SETTINGS: &str = "/Library/Application Support/ClaudeCode/managed-settings.json";
+const SEP: &str = "\x1b[90m · \x1b[0m";
+const SEP_WIDTH: usize = 3;
+/// Claude Code truncates a status row with `…` unless it is at least this many
+/// columns narrower than the terminal.
+const EDGE_MARGIN: usize = 4;
 
 fn main() {
     let mut raw = String::new();
@@ -94,7 +99,7 @@ fn main() {
         add(&mut parts, "32", &format!("${c}"));
     }
 
-    let out = parts.join("\x1b[90m · \x1b[0m");
+    let out = layout(&parts, wrap_width(env::var("COLUMNS").ok().as_deref()));
     let mut stdout = io::stdout().lock();
     let _ = stdout.write_all(out.as_bytes());
     let _ = stdout.flush();
@@ -180,6 +185,59 @@ fn jq_num(x: f64) -> String {
     } else {
         format!("{x}")
     }
+}
+
+/// Column budget per status row, from the `COLUMNS` value Claude Code passes
+/// on every run. `None` (unset, 0, invalid) means a single unwrapped line.
+fn wrap_width(columns: Option<&str>) -> Option<usize> {
+    let cols: usize = columns?.trim().parse().ok()?;
+    (cols > EDGE_MARGIN).then(|| cols - EDGE_MARGIN)
+}
+
+/// Terminal columns a segment occupies: ANSI SGR sequences stripped, wide
+/// characters counted as two.
+fn visible_width(s: &str) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    let mut w = 0;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // Skip `ESC [ params final-byte`.
+            if chars.next() == Some('[') {
+                for c in chars.by_ref() {
+                    if ('\x40'..='\x7e').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        w += c.width().unwrap_or(0);
+    }
+    w
+}
+
+/// Join segments with the separator, starting a new row whenever the next
+/// segment would not fit in `width` columns. Rows never begin or end with
+/// a separator; a segment wider than `width` gets a row of its own.
+fn layout(parts: &[String], width: Option<usize>) -> String {
+    let Some(width) = width else { return parts.join(SEP) };
+    let mut out = String::new();
+    let mut line_w = 0;
+    for p in parts {
+        let w = visible_width(p);
+        if out.is_empty() {
+            line_w = w;
+        } else if line_w + SEP_WIDTH + w <= width {
+            out.push_str(SEP);
+            line_w += SEP_WIDTH + w;
+        } else {
+            out.push('\n');
+            line_w = w;
+        }
+        out.push_str(p);
+    }
+    out
 }
 
 fn add(parts: &mut Vec<String>, color: &str, text: &str) {
@@ -449,6 +507,43 @@ mod tests {
         assert_eq!(f.remain, Some(19));
         assert!(f.fast);
         assert_eq!(f.cost, None);
+    }
+
+    fn seg(color: &str, text: &str) -> String {
+        format!("\x1b[{color}m{text}{RST}")
+    }
+
+    #[test]
+    fn width_budget() {
+        assert_eq!(wrap_width(None), None);
+        assert_eq!(wrap_width(Some("0")), None);
+        assert_eq!(wrap_width(Some("4")), None);
+        assert_eq!(wrap_width(Some("junk")), None);
+        assert_eq!(wrap_width(Some("120")), Some(116));
+    }
+
+    #[test]
+    fn visible_width_strips_ansi_and_counts_wide() {
+        assert_eq!(visible_width(&seg("1;38;2;187;154;247", "\u{e0a0} main")), 6);
+        assert_eq!(visible_width(&seg("38;2;255;120;20", "↯ fast")), 6);
+        assert_eq!(visible_width("\x1b[1;38;2;224;175;104m[≡✘1\x1b[0m\x1b[32m+1\x1b[0m]"), 7);
+        assert_eq!(visible_width("日本"), 4);
+        assert_eq!(visible_width(SEP), SEP_WIDTH);
+    }
+
+    #[test]
+    fn layout_wrapping() {
+        let parts: Vec<String> = ["aaaa", "bbbb", "cccc", "dddd"].iter().map(|t| seg("33", t)).collect();
+        assert_eq!(layout(&parts, None), parts.join(SEP));
+        assert_eq!(layout(&parts, Some(100)), parts.join(SEP));
+        // "aaaa · bbbb" is 11 columns; adding " · cccc" would make 18.
+        let two = format!("{}{SEP}{}\n{}{SEP}{}", parts[0], parts[1], parts[2], parts[3]);
+        assert_eq!(layout(&parts, Some(11)), two);
+        assert_eq!(layout(&parts, Some(17)), two);
+        // Oversize segment gets its own row.
+        let big = vec![seg("33", "aa"), seg("36", "xxxxxxxxxxxx"), seg("33", "bb")];
+        assert_eq!(layout(&big, Some(8)), format!("{}\n{}\n{}", big[0], big[1], big[2]));
+        assert_eq!(layout(&[], Some(8)), "");
     }
 
     #[test]
