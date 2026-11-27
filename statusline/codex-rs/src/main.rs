@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-const URI: &str = "ui://starship-statusline/footer";
+const URI: &str = concat!("ui://", env!("CARGO_PKG_NAME"), "/footer");
 const CONTEXT_KEY: &str = "com.openai/codex-statusline-state";
 const SEPARATOR: &str = " · ";
 
@@ -158,7 +158,7 @@ fn respond(method: &str, params: &Value) -> Result<Value, (i32, &'static str)> {
         "initialize" => Ok(json!({
             "protocolVersion": "2025-06-18",
             "capabilities": { "tools": {}, "resources": {} },
-            "serverInfo": { "name": "starship-statusline", "version": env!("CARGO_PKG_VERSION") }
+            "serverInfo": { "name": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION") }
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": [{
