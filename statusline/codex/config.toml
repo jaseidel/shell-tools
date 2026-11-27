@@ -3,8 +3,8 @@
 tui_extensions_statusline = true
 
 [tui]
+# Keep the existing MCP server name so saved provider selections continue to work.
 status_line_provider = { server = "starship-statusline", tool = "statusline" }
 
 [mcp_servers.starship-statusline]
-command = "python3"
-args = ["-u", "/absolute/path/to/shell-tools/statusline/codex/statusline.py"]
+command = "/absolute/path/to/.cargo/bin/codex-statusline"
