@@ -69,19 +69,10 @@ fn main() {
     add(&mut parts, "33", &f.pmode);
 
     if let Some(w) = f.week {
-        add(&mut parts, "33", &format!("weekly {w}%"));
+        add(&mut parts, "33", &format!("Wk {w}%"));
     }
     if let Some(h) = f.five {
         add(&mut parts, "33", &format!("5h {h}%"));
-    }
-
-    if let Some(sz) = f.ctxsize.filter(|&n| n > 0) {
-        let s = if sz >= 1_000_000 {
-            format!("{}M", sz / 1_000_000)
-        } else {
-            format!("{}K", sz / 1000)
-        };
-        add(&mut parts, "90", &format!("ctx {s}"));
     }
 
     if let Some(r) = f.remain {
@@ -117,7 +108,6 @@ struct Fields {
     pmode: String,
     five: Option<i64>,
     week: Option<i64>,
-    ctxsize: Option<i64>,
     remain: Option<i64>,
     cost: Option<String>,
 }
@@ -139,7 +129,6 @@ impl Fields {
                 .map(|u| (100.0 - u).floor() as i64),
             week: num(p(&["rate_limits", "seven_day", "used_percentage"]))
                 .map(|u| (100.0 - u).floor() as i64),
-            ctxsize: int_like(p(&["context_window", "context_window_size"])),
             remain: num(p(&["context_window", "remaining_percentage"])).map(|r| r.floor() as i64),
             cost: num(p(&["cost", "total_cost_usd"])).map(|c| jq_num((c * 100.0).round() / 100.0)),
         }
@@ -165,16 +154,6 @@ fn raw_str(v: &Value) -> String {
 
 fn num(v: &Value) -> Option<f64> {
     v.as_f64()
-}
-
-/// The script feeds `context_window_size | tostring` into `[ -gt 0 ]`, which
-/// only accepts integers.
-fn int_like(v: &Value) -> Option<i64> {
-    let s = match v {
-        Value::Null | Value::Bool(false) => return None,
-        other => raw_str(other),
-    };
-    s.trim().parse::<i64>().ok()
 }
 
 /// Format a number the way jq 1.7 does: integers without a fraction,
@@ -503,7 +482,6 @@ mod tests {
         assert_eq!(f.pmode, "plan");
         assert_eq!(f.five, Some(87));
         assert_eq!(f.week, None); // strings are ignored
-        assert_eq!(f.ctxsize, Some(200000));
         assert_eq!(f.remain, Some(19));
         assert!(f.fast);
         assert_eq!(f.cost, None);
