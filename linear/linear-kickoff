@@ -1,0 +1,153 @@
+#!/bin/zsh
+# Start a terminal agent on a Linear issue in a new Rex tab. Used by the /kickoff skill.
+#
+#   linear-kickoff start --issue ID --agent NAME --dir PATH --prompt-file FILE [--focus] [--force]
+#       Opens a tab named "ID agent" in the Rex session "linear" and runs
+#       `linear-rex --agent NAME` there with the prompt. The current tab keeps
+#       focus unless --focus is given, which shows the new tab in every
+#       connected Rex app. When the agent exits, the tab drops to a login
+#       shell in PATH. Prints the session and window IDs. Exits 4 if a tab
+#       for the issue is already open, unless --force.
+#
+#   linear-kickoff repo [--project NAME] [--team KEY] [--github OWNER/REPO]...
+#       Prints the local repo for an issue. Checks the project, then the team,
+#       in ~/.config/linear-rex/repos.json, then matches GitHub repos against
+#       the origin remotes of ~/Repos/*. Exits 3 and lists ~/Repos when
+#       nothing matches.
+#
+#   linear-kickoff remember (--project NAME | --team KEY) PATH
+#       Saves a mapping in ~/.config/linear-rex/repos.json.
+#
+# Agents: claude, codex, agy (antigravity), opencode.
+set -u
+
+REX="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+JQ=/usr/bin/jq
+LINEAR_REX="${0:A:h}/linear-rex"
+MAP="${XDG_CONFIG_HOME:-$HOME/.config}/linear-rex/repos.json"
+REPOS="${LINEAR_KICKOFF_REPOS:-$HOME/Repos}"
+SESSION="${LINEAR_KICKOFF_SESSION:-linear}"
+
+die() { print -u2 -r -- "linear-kickoff: $1"; exit "${2:-2}"; }
+expand() { local p="$1"; [[ "$p" == "~"* ]] && p="$HOME${p#\~}"; print -r -- "$p"; }
+
+cmd_repo() {
+  local project="" team="" gh=() p
+  while (( $# )); do
+    case "$1" in
+      --project) project="${2:-}"; shift 2 ;;
+      --team) team="${2:-}"; shift 2 ;;
+      --github) gh+=("${2:-}"); shift 2 ;;
+      *) die "repo: unknown argument: $1" ;;
+    esac
+  done
+  if [[ -r "$MAP" ]]; then
+    for p in \
+      "$([[ -n "$project" ]] && "$JQ" -r --arg k "$project" '.projects[$k] // empty' "$MAP")" \
+      "$([[ -n "$team" ]] && "$JQ" -r --arg k "$team" '.teams[$k] // empty' "$MAP")"; do
+      [[ -n "$p" ]] || continue
+      p=$(expand "$p")
+      [[ -d "$p" ]] && { print -r -- "$p"; return 0; }
+    done
+  fi
+  local want d url slug
+  for want in "${gh[@]}"; do
+    want="${${want:l}%.git}"; want="${want#*github.com/}"; want="${want#*github.com:}"
+    want="${${(s:/:)want}[1]}/${${(s:/:)want}[2]}"
+    for d in "$REPOS"/*(N/); do
+      url=$(git -C "$d" remote get-url origin 2>/dev/null) || continue
+      slug="${${url:l}%.git}"; slug="${slug#*github.com[:/]}"
+      [[ "$slug" == "$want" ]] && { print -r -- "$d"; return 0; }
+    done
+  done
+  print -u2 "linear-kickoff: no repo mapped for project='${project}' team='${team}'. Candidates in $REPOS:"
+  for d in "$REPOS"/*(N/); do print -u2 -r -- "  ${d:t}"; done
+  return 3
+}
+
+cmd_remember() {
+  local kind="" key="" target=""
+  while (( $# )); do
+    case "$1" in
+      --project) kind=projects; key="${2:-}"; shift 2 ;;
+      --team) kind=teams; key="${2:-}"; shift 2 ;;
+      *) target="$1"; shift ;;
+    esac
+  done
+  [[ -n "$kind" && -n "$key" && -n "$target" ]] || die "remember: need --project NAME or --team KEY, and PATH"
+  target=$(expand "$target"); target="${target:A}"
+  [[ -d "$target" ]] || die "remember: not a directory: $target"
+  mkdir -p "${MAP:h}"
+  [[ -s "$MAP" ]] || print '{"projects":{},"teams":{}}' >"$MAP"
+  local tmp="$MAP.tmp.$$"
+  "$JQ" --arg kind "$kind" --arg k "$key" --arg v "${target/#$HOME/~}" \
+    '.[$kind] = ((.[$kind] // {}) + {($k): $v})' "$MAP" >"$tmp" && mv "$tmp" "$MAP"
+  print -r -- "saved ${kind}.${key} = ${target/#$HOME/~}"
+}
+
+cmd_start() {
+  local issue="" agent="" dir="" pfile="" focus=0 force=0
+  while (( $# )); do
+    case "$1" in
+      --issue) issue="${2:-}"; shift 2 ;;
+      --agent) agent="${2:l}"; shift 2 ;;
+      --dir) dir="${2:-}"; shift 2 ;;
+      --prompt-file) pfile="${2:-}"; shift 2 ;;
+      --focus) focus=1; shift ;;
+      --force) force=1; shift ;;
+      *) die "start: unknown argument: $1" ;;
+    esac
+  done
+  [[ -n "$issue" && -n "$agent" && -n "$dir" && -n "$pfile" ]] \
+    || die "start: need --issue, --agent, --dir and --prompt-file"
+  [[ "$agent" == antigravity ]] && agent=agy
+  (( ${${(s: :):-claude codex agy opencode}[(Ie)$agent]} )) || die "start: unknown agent: $agent"
+  dir=$(expand "$dir"); [[ -d "$dir" ]] || die "start: not a directory: $dir"
+  [[ -r "$pfile" ]] || die "start: cannot read prompt file: $pfile"
+  [[ -x "$LINEAR_REX" ]] || die "start: linear-rex not found next to this script"
+
+  local prompt label="$issue $agent"
+  prompt=$(<"$pfile")
+  # linear-rex execs the agent; the outer shell keeps the tab open afterwards.
+  local run=(/usr/bin/env LINEAR_PROMPT="$prompt" LINEAR_ISSUE_IDENTIFIER="$issue"
+             LINEAR_WORK_DIR="$dir" LINEAR_REX_AGENT="$agent"
+             /bin/zsh -lc '"$1"; cd "$LINEAR_WORK_DIR" 2>/dev/null; exec /bin/zsh -l'
+             linear-kickoff "$LINEAR_REX")
+  local fflag=(--focus=false); (( focus )) && fflag=()
+
+  local session_id window_id out existing
+  session_id=$("$REX" ls --json | "$JQ" -r --arg l "$SESSION" \
+    '.sessions[] | select(.label == $l) | .session_id' | head -n1)
+  if [[ -n "$session_id" ]] && (( ! force )); then
+    existing=$("$REX" session inspect "$session_id" --json | "$JQ" -r --arg p "$issue " \
+      '[.windows[] | select((.label // "") | startswith($p)) | .label] | first // empty')
+    [[ -n "$existing" ]] && die "start: $issue is already running in tab \"$existing\" (pass --force to start another)" 4
+  fi
+  if [[ -z "$session_id" ]]; then
+    out=$("$REX" new "$SESSION" --window "$label" -c "$dir" --shell=none --json -- "${run[@]}") \
+      || die "start: rex new failed" 1
+    session_id=$(print -r -- "$out" | "$JQ" -r '.session_id')
+    window_id=$(print -r -- "$out" | "$JQ" -r '.initial_windows[0].window_id // empty')
+  else
+    out=$("$REX" window new -s "$session_id" "$label" -c "$dir" --shell=none "${fflag[@]}" --json -- "${run[@]}") \
+      || die "start: rex window new failed" 1
+    window_id=$(print -r -- "$out" | "$JQ" -r '.window_id // empty')
+  fi
+
+  if (( focus )); then
+    local c args=(session_id="$session_id")
+    [[ -n "$window_id" ]] && args+=(window_id="$window_id")
+    for c in $("$REX" client ls --json | "$JQ" -r '.clients[] | select(.info.kind == "app") | .client_id'); do
+      "$REX" -C "$c" do session.select "${args[@]}" >/dev/null 2>&1
+    done
+  fi
+  print -r -- "started \"$label\" in Rex session $SESSION ($session_id${window_id:+, $window_id}) in $dir"
+}
+
+case "${1:-}" in
+  start) shift; cmd_start "$@" ;;
+  repo) shift; cmd_repo "$@" ;;
+  remember) shift; cmd_remember "$@" ;;
+  -h|--help|"") sed -n '2,26s/^# \{0,1\}//p' "$0" ;;
+  *) die "unknown command: $1 (start, repo, remember)" ;;
+esac
