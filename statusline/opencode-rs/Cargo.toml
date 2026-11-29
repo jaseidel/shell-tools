@@ -1,0 +1,18 @@
+[package]
+name = "opencode-statusline"
+version = "0.1.0"
+edition = "2021"
+description = "Fast OpenCode status line, rendered by the plugin in statusline/opencode/plugin"
+publish = false
+
+[dependencies]
+serde_json = "1"
+libc = "0.2"
+unicode-width = "0.2.3"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

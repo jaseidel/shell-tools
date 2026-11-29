@@ -1,0 +1,11 @@
+{
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "plugins": [
+    {
+      "package": "/absolute/path/to/shell-tools/statusline/opencode/plugin",
+      "options": {
+        "command": "/absolute/path/to/.cargo/bin/opencode-statusline"
+      }
+    }
+  ]
+}
