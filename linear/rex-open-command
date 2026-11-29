@@ -25,6 +25,9 @@ for f in "$@"; do
   [[ -n "$issue" ]] && label="$issue $label"
 
   run=(/bin/zsh -lc 'source "$1"; exec /bin/zsh -l' rex-open-command "$f")
+  # LINEAR_ISSUE_IDENTIFIER tells agent hooks this tab belongs to an issue, so
+  # Claude's Rex hook leaves out the instruction to rename the session.
+  [[ -n "$issue" ]] && run=(/usr/bin/env LINEAR_ISSUE_IDENTIFIER="$issue" "${run[@]}")
 
   session_id=$("$REX" ls --json | "$JQ" -r --arg l "$session" \
     '.sessions[] | select(.label == $l) | .session_id' | head -n1)
