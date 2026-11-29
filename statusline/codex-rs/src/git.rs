@@ -1,4 +1,4 @@
-use crate::text;
+use crate::{text, GREEN, MAGENTA, RED, YELLOW};
 use serde_json::{json, Value};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
@@ -8,7 +8,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const GIT_TIMEOUT: Duration = Duration::from_millis(350);
-const STATUS_COLOR: &str = "#e0af68";
 
 pub(crate) fn git_spans(cwd: &Path) -> Vec<Value> {
     let Ok(output) = git_status(cwd) else {
@@ -140,13 +139,13 @@ impl GitInfo {
     fn spans(&self) -> Vec<Value> {
         let mut status = Vec::new();
         for (symbol, count, color) in [
-            ("=", self.conflicted, STATUS_COLOR),
-            ("≡", u32::from(self.stash), STATUS_COLOR),
-            ("✘", self.deleted, STATUS_COLOR),
-            ("»", self.renamed, STATUS_COLOR),
-            ("!", self.modified, STATUS_COLOR),
-            ("+", self.staged, "green"),
-            ("?", self.untracked, "#f7768e"),
+            ("=", self.conflicted, YELLOW),
+            ("≡", u32::from(self.stash), YELLOW),
+            ("✘", self.deleted, YELLOW),
+            ("»", self.renamed, YELLOW),
+            ("!", self.modified, YELLOW),
+            ("+", self.staged, GREEN),
+            ("?", self.untracked, RED),
         ] {
             if count > 0 {
                 let label = if symbol == "≡" {
@@ -164,15 +163,15 @@ impl GitInfo {
             (ahead, behind) => Some(format!("⇕⇡{ahead}⇣{behind}")),
         };
         if let Some(label) = upstream {
-            status.push(styled(label, STATUS_COLOR, true));
+            status.push(styled(label, YELLOW, true));
         }
 
-        let mut spans = vec![styled(format!(" {}", self.branch), "#bb9af7", true)];
+        let mut spans = vec![styled(format!(" {}", self.branch), MAGENTA, true)];
         if !status.is_empty() {
             spans.push(json!(" "));
-            spans.push(styled("[", STATUS_COLOR, true));
+            spans.push(styled("[", YELLOW, true));
             spans.extend(status);
-            spans.push(styled("]", STATUS_COLOR, true));
+            spans.push(styled("]", YELLOW, true));
         }
         spans
     }

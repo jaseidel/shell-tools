@@ -8,6 +8,16 @@ const URI: &str = concat!("ui://", env!("CARGO_PKG_NAME"), "/footer");
 const CONTEXT_KEY: &str = "com.openai/codex-statusline-state";
 const SEPARATOR: &str = " · ";
 
+// Tokyo Night colors that match the ANSI codes the Claude Code and Antigravity status lines use.
+pub(crate) const COMMENT: &str = "#414868"; // 90, bright black
+pub(crate) const CYAN: &str = "#7dcfff"; // 36
+pub(crate) const BLUE: &str = "#7aa2f7"; // 34
+pub(crate) const YELLOW: &str = "#e0af68"; // 33
+pub(crate) const GREEN: &str = "#9ece6a"; // 32
+pub(crate) const RED: &str = "#f7768e"; // 31
+pub(crate) const MAGENTA: &str = "#bb9af7";
+const ORANGE: &str = "#ff7814";
+
 fn text(children: Vec<Value>, color: Option<&str>, bold: bool) -> Value {
     let mut props = serde_json::Map::new();
     if let Some(color) = color {
@@ -23,7 +33,7 @@ fn add_segment(children: &mut Vec<Value>, segment: impl IntoIterator<Item = Valu
     let mut spans = segment.into_iter().peekable();
     if spans.peek().is_some() {
         if !children.is_empty() {
-            children.push(json!(SEPARATOR));
+            children.push(text(vec![json!(SEPARATOR)], Some(COMMENT), false));
         }
         children.extend(spans);
     }
@@ -90,7 +100,7 @@ fn add_limits(children: &mut Vec<Value>, state: &Value, model: &Value) {
             add_label(
                 children,
                 &format!("{label} {:.0}%", remaining(used)),
-                "status-limit",
+                YELLOW,
             );
         }
     }
@@ -99,12 +109,12 @@ fn add_limits(children: &mut Vec<Value>, state: &Value, model: &Value) {
 fn render(state: &Value) -> Value {
     let thread = &state["thread"];
     let mut children = Vec::new();
-    add_label(&mut children, &short_hostname(), "status-metadata");
+    add_label(&mut children, &short_hostname(), COMMENT);
     if let Some(cwd) = thread["workspace"]["cwd"]
         .as_str()
         .filter(|s| !s.is_empty())
     {
-        add_label(&mut children, &display_path(cwd), "status-path");
+        add_label(&mut children, &display_path(cwd), CYAN);
         add_segment(&mut children, git::git_spans(Path::new(cwd)));
     }
 
@@ -118,12 +128,12 @@ fn render(state: &Value) -> Value {
         model_label.push(' ');
         model_label.push_str(effort);
     }
-    add_label(&mut children, &model_label, "status-model");
+    add_label(&mut children, &model_label, BLUE);
     if matches!(model["service_tier"].as_str(), Some("fast" | "priority")) {
-        add_label(&mut children, "Fast", "status-mode");
+        add_label(&mut children, "Fast", ORANGE);
     }
     if let Some(label) = thread["permissions"]["display_name"].as_str() {
-        add_label(&mut children, label, "status-mode");
+        add_label(&mut children, label, YELLOW);
     }
     let approval = &thread["approval"];
     if let Some(policy) = approval["policy"].as_str() {
@@ -132,20 +142,22 @@ fn render(state: &Value) -> Value {
             ("on-request", Some("user")) => "Ask for approval",
             _ => policy,
         };
-        add_label(&mut children, label, "status-mode");
+        add_label(&mut children, label, YELLOW);
     }
 
     add_limits(&mut children, state, model);
     let usage = &thread["usage"];
     if let Some(used) = usage["context"]["used_percentage"].as_f64() {
-        add_label(
-            &mut children,
-            &format!("{:.0}% context left", remaining(used)),
-            "status-usage",
-        );
+        let left = remaining(used);
+        let color = match left {
+            l if l < 20.0 => RED,
+            l if l < 50.0 => YELLOW,
+            _ => GREEN,
+        };
+        add_label(&mut children, &format!("{left:.0}% context left"), color);
     }
     if let Some(cost) = usage["cost"]["total_cost_usd"].as_f64() {
-        add_label(&mut children, &format!("${cost:.2}"), "status-usage");
+        add_label(&mut children, &format!("${cost:.2}"), GREEN);
     }
 
     // A single inline text flow lets Codex reflow the styled spans at its actual footer width.
@@ -255,10 +267,27 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|node| node["type"] == "text")
-            .map(|node| node["children"][0].as_str().unwrap())
+            .filter(|node| node["type"] == "text" && node["children"][0] != SEPARATOR)
+            .map(|node| {
+                (
+                    node["children"][0].as_str().unwrap(),
+                    node["props"]["color"].as_str().unwrap(),
+                )
+            })
             .collect();
-        assert!(fields.ends_with(&["Example", "Fast", "Wk 84%", "5h 97%", "82% context left"]));
-        assert!(!fields.iter().any(|field| field.contains("475")));
+        assert!(fields.ends_with(&[
+            ("Example", BLUE),
+            ("Fast", ORANGE),
+            ("Wk 84%", YELLOW),
+            ("5h 97%", YELLOW),
+            ("82% context left", GREEN),
+        ]));
+        assert!(!fields.iter().any(|(field, _)| field.contains("475")));
+        assert!(tree["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|node| node["children"][0] == SEPARATOR)
+            .all(|node| node["props"]["color"] == COMMENT));
     }
 }
