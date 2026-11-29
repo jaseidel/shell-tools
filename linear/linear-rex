@@ -1,0 +1,132 @@
+#!/bin/zsh
+# Pick a terminal agent for a Linear issue and run it in the current Rex tab.
+#
+# Linear's "Work on issue → Custom script" (configured in ~/.linear/coding-tools.json)
+# writes a .command file that cds to the repo and runs this script. The .command
+# handler, rex-open-command, opens that file in a Rex tab. This script then shows
+# the agent picker in that tab and replaces itself with the chosen agent, so each
+# issue gets exactly one tab. When the agent exits, rex-open-command leaves a login
+# shell in the repo directory.
+#
+# Run outside Rex (no REX_BLOCK, e.g. Terminal.app or Ghostty), it opens a Rex tab
+# in the "linear" session and runs itself there instead.
+#
+# Env from Linear: LINEAR_PROMPT, LINEAR_ISSUE_IDENTIFIER, LINEAR_WORK_DIR.
+# Skip the picker with --agent NAME or LINEAR_REX_AGENT=NAME
+# (claude, codex, antigravity or agy, opencode).
+set -u
+
+REX="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+JQ=/usr/bin/jq
+state="${XDG_STATE_HOME:-$HOME/.local/state}/linear-rex/last-agent"
+
+issue="${LINEAR_ISSUE_IDENTIFIER:-}"
+prompt="${LINEAR_PROMPT:-}"
+dir="${LINEAR_WORK_DIR:-$PWD}"
+[[ -d "$dir" ]] || dir="$HOME"
+choice="${LINEAR_REX_AGENT:-}"
+
+while (( $# )); do
+  case "$1" in
+    --agent) choice="${2:-}"; shift 2 ;;
+    --agent=*) choice="${1#*=}"; shift ;;
+    -h|--help) sed -n '2,17s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    *) print -u2 "linear-rex: unknown argument: $1"; exit 2 ;;
+  esac
+done
+
+ids=(claude codex agy opencode)
+names=(Claude Codex Antigravity OpenCode)
+
+# Prints the agent ID for a number, ID or display name; fails if unknown.
+resolve() {
+  local want="${1:l}" i
+  [[ "$want" == antigravity ]] && want=agy
+  for i in {1..${#ids}}; do
+    if [[ "$want" == "$i" || "$want" == "${ids[i]}" ]]; then
+      print -r -- "${ids[i]}"; return 0
+    fi
+  done
+  return 1
+}
+
+# Outside Rex: open one Rex tab that runs this script, then stop.
+if [[ -z "${REX_BLOCK:-}" ]]; then
+  session=linear
+  run=(/usr/bin/env LINEAR_PROMPT="$prompt" LINEAR_ISSUE_IDENTIFIER="$issue"
+       LINEAR_WORK_DIR="$dir" LINEAR_REX_AGENT="$choice" "${0:A}")
+  label="${issue:-agent}"
+  session_id=$("$REX" ls --json | "$JQ" -r --arg l "$session" \
+    '.sessions[] | select(.label == $l) | .session_id' | head -n1)
+  window_id=""
+  if [[ -z "$session_id" ]]; then
+    session_id=$("$REX" new "$session" --window "$label" -c "$dir" --json -- "${run[@]}" \
+      | "$JQ" -r '.session_id') || exit 1
+  else
+    window_id=$("$REX" window new -s "$session_id" "$label" -c "$dir" --json -- "${run[@]}" \
+      | "$JQ" -r '.window_id // empty') || exit 1
+  fi
+  client=$("$REX" client ls --json | "$JQ" -r \
+    '[.clients[] | select(.info.kind == "app")][0].client_id // empty')
+  if [[ -n "$client" ]]; then
+    args=(session_id="$session_id")
+    [[ -n "$window_id" ]] && args+=(window_id="$window_id")
+    "$REX" -C "$client" do session.select "${args[@]}" >/dev/null 2>&1
+  fi
+  open -b com.superlogical.rex
+  exit 0
+fi
+
+agent=""
+if [[ -n "$choice" ]]; then
+  agent=$(resolve "$choice") || { print -u2 "linear-rex: unknown agent: $choice"; exit 2; }
+else
+  last=""
+  [[ -r "$state" ]] && last=$(<"$state")
+  default=$(resolve "${last:-claude}") || default=claude
+  print -P "%BOpen ${issue:-this issue} with:%b"
+  for i in {1..${#ids}}; do
+    mark=" "; [[ "${ids[i]}" == "$default" ]] && mark="*"
+    if (( $+commands[${ids[i]}] )); then
+      print -r -- "  $mark $i) ${names[i]}"
+    else
+      print -P -- "  $mark $i) ${names[i]} %F{8}(not installed)%f"
+    fi
+  done
+  print -n "Choose 1-${#ids}, Enter for ${names[${ids[(i)$default]}]}, q to cancel: "
+  while true; do
+    read -rsk1 key || exit 1
+    case "$key" in
+      $'\n'|$'\r') agent=$default ;;
+      q|Q|$'\e') print; exit 0 ;;
+      *) agent=$(resolve "$key") || continue ;;
+    esac
+    break
+  done
+  print -r -- "${names[${ids[(i)$agent]}]}"
+fi
+
+if ! (( $+commands[$agent] )); then
+  print -u2 "linear-rex: $agent is not on PATH"
+  exit 127
+fi
+
+mkdir -p "${state:h}" && print -r -- "$agent" >"$state"
+
+# Name the tab after the issue and agent, e.g. "JAS-8 codex".
+if [[ -n "$issue" ]]; then
+  window_id=$("$REX" whoami --json 2>/dev/null | "$JQ" -r '.window_id // empty')
+  [[ -n "$window_id" ]] && "$REX" window rename "$window_id" "$issue $agent" >/dev/null 2>&1
+fi
+
+cmd=("$agent")
+if [[ -n "$prompt" ]]; then
+  case "$agent" in
+    agy) cmd+=(--prompt-interactive "$prompt") ;;
+    opencode) cmd+=(--prompt "$prompt") ;;
+    *) cmd+=("$prompt") ;;
+  esac
+fi
+
+clear
+cd "$dir" && exec "${cmd[@]}"

@@ -1,0 +1,48 @@
+#!/bin/zsh
+# Run a macOS .command file in a new Rex tab instead of Terminal.app.
+# Invoked by "~/Applications/Rex Command Opener.app", the default handler for
+# .command files (com.apple.terminal.shell-script). Linear's "Open in coding tool"
+# (Claude Code, Codex, OpenCode, Amp, Custom script) launches agents this way.
+#
+# Files that mention a Linear-style issue ID (ABC-123) go to the "linear" session;
+# anything else goes to "scripts". When the command exits, the tab stays open in
+# a login shell in the script's working directory.
+set -u
+
+REX="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+JQ=/usr/bin/jq
+log="$HOME/Library/Logs/rex-open-command.log"
+
+for f in "$@"; do
+  [[ -f "$f" ]] || { print -r -- "$(date) missing: $f" >>"$log"; continue; }
+
+  # Linear's launcher line looks like: cd '/dir' && '/path/or/tool' 'arg'...
+  tool=$(grep -m1 -oE "^(cd '[^']*' && )?'[^']+'" "$f" | sed -E "s/^cd '[^']*' && //; s/^'//; s/'$//")
+  tool=${tool:t}
+  issue=$(grep -m1 -oE '\b[A-Z][A-Z0-9]{1,9}-[0-9]+\b' "$f")
+  if [[ -n "$issue" ]]; then session=linear; else session=scripts; fi
+  label=${tool:-${f:t:r}}
+  [[ -n "$issue" ]] && label="$issue $label"
+
+  run=(/bin/zsh -lc 'source "$1"; exec /bin/zsh -l' rex-open-command "$f")
+
+  session_id=$("$REX" ls --json | "$JQ" -r --arg l "$session" \
+    '.sessions[] | select(.label == $l) | .session_id' | head -n1)
+  window_id=""
+  if [[ -z "$session_id" ]]; then
+    session_id=$("$REX" new "$session" --window "$label" -c "$HOME" --shell=none --json -- "${run[@]}" \
+      | "$JQ" -r '.session_id') || { print -r -- "$(date) rex new failed: $f" >>"$log"; continue; }
+  else
+    window_id=$("$REX" window new -s "$session_id" "$label" -c "$HOME" --shell=none --json -- "${run[@]}" \
+      | "$JQ" -r '.window_id // empty') || { print -r -- "$(date) rex window new failed: $f" >>"$log"; continue; }
+  fi
+
+  client=$("$REX" client ls --json | "$JQ" -r \
+    '[.clients[] | select(.info.kind == "app")][0].client_id // empty')
+  if [[ -n "$client" ]]; then
+    args=(session_id="$session_id")
+    [[ -n "$window_id" ]] && args+=(window_id="$window_id")
+    "$REX" -C "$client" do session.select "${args[@]}" >/dev/null 2>&1
+  fi
+done
+open -b com.superlogical.rex
