@@ -1,4 +1,4 @@
-use crate::{text, GREEN, MAGENTA, RED, YELLOW};
+use crate::{text, GIT_RED, GIT_YELLOW, GREEN, MAGENTA};
 use serde_json::{json, Value};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
@@ -139,13 +139,13 @@ impl GitInfo {
     fn spans(&self) -> Vec<Value> {
         let mut status = Vec::new();
         for (symbol, count, color) in [
-            ("=", self.conflicted, YELLOW),
-            ("≡", u32::from(self.stash), YELLOW),
-            ("✘", self.deleted, YELLOW),
-            ("»", self.renamed, YELLOW),
-            ("!", self.modified, YELLOW),
+            ("=", self.conflicted, GIT_YELLOW),
+            ("≡", u32::from(self.stash), GIT_YELLOW),
+            ("✘", self.deleted, GIT_YELLOW),
+            ("»", self.renamed, GIT_YELLOW),
+            ("!", self.modified, GIT_YELLOW),
             ("+", self.staged, GREEN),
-            ("?", self.untracked, RED),
+            ("?", self.untracked, GIT_RED),
         ] {
             if count > 0 {
                 let label = if symbol == "≡" {
@@ -163,15 +163,15 @@ impl GitInfo {
             (ahead, behind) => Some(format!("⇕⇡{ahead}⇣{behind}")),
         };
         if let Some(label) = upstream {
-            status.push(styled(label, YELLOW, true));
+            status.push(styled(label, GIT_YELLOW, true));
         }
 
         let mut spans = vec![styled(format!(" {}", self.branch), MAGENTA, true)];
         if !status.is_empty() {
             spans.push(json!(" "));
-            spans.push(styled("[", YELLOW, true));
+            spans.push(styled("[", GIT_YELLOW, true));
             spans.extend(status);
-            spans.push(styled("]", YELLOW, true));
+            spans.push(styled("]", GIT_YELLOW, true));
         }
         spans
     }

@@ -8,13 +8,18 @@ const URI: &str = concat!("ui://", env!("CARGO_PKG_NAME"), "/footer");
 const CONTEXT_KEY: &str = "com.openai/codex-statusline-state";
 const SEPARATOR: &str = " · ";
 
-// Tokyo Night colors that match the ANSI codes the Claude Code and Antigravity status lines use.
-pub(crate) const COMMENT: &str = "#414868"; // 90, bright black
-pub(crate) const CYAN: &str = "#7dcfff"; // 36
-pub(crate) const BLUE: &str = "#7aa2f7"; // 34
-pub(crate) const YELLOW: &str = "#e0af68"; // 33
-pub(crate) const GREEN: &str = "#9ece6a"; // 32
-pub(crate) const RED: &str = "#f7768e"; // 31
+// Named colors use the terminal's ANSI palette, as the 16-color codes in the Claude Code and
+// Antigravity status lines do, so they match under any terminal theme.
+const CYAN: &str = "cyan"; // 36
+const BLUE: &str = "blue"; // 34
+const YELLOW: &str = "yellow"; // 33
+pub(crate) const GREEN: &str = "green"; // 32
+const RED: &str = "red"; // 31
+// Codex has no bright black, so 90 stays the Tokyo Night hex.
+pub(crate) const COMMENT: &str = "#414868";
+// The other status lines use these Tokyo Night colors as truecolor.
+pub(crate) const GIT_YELLOW: &str = "#e0af68";
+pub(crate) const GIT_RED: &str = "#f7768e";
 pub(crate) const MAGENTA: &str = "#bb9af7";
 const ORANGE: &str = "#ff7814";
 
@@ -248,6 +253,7 @@ mod tests {
                 "uri": URI,
                 "_meta": { CONTEXT_KEY: {
                     "thread": {
+                        "workspace": {"cwd": "/"},
                         "model": {"id": "selected", "display_name": "Example", "service_tier": "fast"},
                         "usage": {"context": {"context_window_size": 475000, "used_percentage": 18}}
                     },
@@ -276,6 +282,7 @@ mod tests {
             })
             .collect();
         assert!(fields.ends_with(&[
+            ("/", CYAN),
             ("Example", BLUE),
             ("Fast", ORANGE),
             ("Wk 84%", YELLOW),
