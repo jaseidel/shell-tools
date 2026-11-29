@@ -8,7 +8,7 @@ argument-hint: "[ISSUE-ID ...] [claude|codex|agy|opencode] [--focus] [--force]"
 
 Dispatch Linear issues to coding agents that run in their own Rex tabs (session `linear`). The user is often on their phone in the Rex app, so keep replies short and scannable.
 
-Use the Linear MCP tools (`list_issues`, `get_issue`, `list_comments`, `list_issue_statuses`, `update_issue`) and the `linear-kickoff` helper (`~/.local/bin/linear-kickoff`; run `linear-kickoff --help` for details).
+Use the Linear MCP tools (`list_issues`, `get_issue`, `list_comments`, `list_issue_statuses`, `save_issue`) and the `linear-kickoff` helper (`~/.local/bin/linear-kickoff`; run `linear-kickoff --help` for details).
 
 ## Parse the arguments
 
@@ -57,7 +57,7 @@ For each issue:
    linear-kickoff start --issue <ID> --agent <agent> --dir <repo> --prompt-file "$TMPDIR/kickoff-<ID>.md" [--focus] [--force]
    ```
    Exit 4 means a tab for the issue is already open. Tell the user and skip the issue unless they asked for `--force`.
-5. **Mark it started.** If the issue's state type is `triage`, `backlog` or `unstarted`, move it to the team's first `started` state (usually "In Progress"). Don't add a comment.
+5. **Mark it started.** If the issue's state type is `triage`, `backlog` or `unstarted`, move it to the team's first `started` state (usually "In Progress") with `save_issue`. Don't add a comment.
 
 ## Report
 

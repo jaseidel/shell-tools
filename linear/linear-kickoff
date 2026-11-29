@@ -7,7 +7,8 @@
 #       focus unless --focus is given, which shows the new tab in every
 #       connected Rex app. When the agent exits, the tab drops to a login
 #       shell in PATH. Prints the session and window IDs. Exits 4 if a tab
-#       for the issue is already open, unless --force.
+#       for the issue is already open in any session, unless --force. If an
+#       agent renamed the "linear" session, the session is renamed back.
 #
 #   linear-kickoff repo [--project NAME] [--team KEY] [--github OWNER/REPO]...
 #       Prints the local repo for an issue. Checks the project, then the team,
@@ -29,6 +30,16 @@ REPOS="${LINEAR_KICKOFF_REPOS:-$HOME/Repos}"
 SESSION="${LINEAR_KICKOFF_SESSION:-linear}"
 
 die() { print -u2 -r -- "linear-kickoff: $1"; exit "${2:-2}"; }
+AGENT_RE='(claude|codex|agy|opencode)'
+
+# Every tab in every Rex session, one "session_id<TAB>session_label<TAB>tab_label" line each.
+all_tabs() {
+  local s
+  for s in $("$REX" ls --json | "$JQ" -r '.sessions[].session_id'); do
+    "$REX" session inspect "$s" --json | "$JQ" -r --arg s "$s" \
+      '(.label // "") as $l | .windows[] | [$s, $l, (.label // "")] | @tsv'
+  done
+}
 expand() { local p="$1"; [[ "$p" == "~"* ]] && p="$HOME${p#\~}"; print -r -- "$p"; }
 
 cmd_repo() {
@@ -108,6 +119,8 @@ cmd_start() {
 
   local prompt label="$issue $agent"
   prompt=$(<"$pfile")
+  # Rex's session-start hook asks agents to rename their session; this one is shared.
+  prompt+=$'\n\n'"This tab shares the Rex session \"$SESSION\" with other kickoff tabs. Leave the session label as it is."
   # linear-rex execs the agent; the outer shell keeps the tab open afterwards.
   local run=(/usr/bin/env LINEAR_PROMPT="$prompt" LINEAR_ISSUE_IDENTIFIER="$issue"
              LINEAR_WORK_DIR="$dir" LINEAR_REX_AGENT="$agent"
@@ -115,13 +128,18 @@ cmd_start() {
              linear-kickoff "$LINEAR_REX")
   local fflag=(--focus=false); (( focus )) && fflag=()
 
-  local session_id window_id out existing
+  local session_id window_id out existing tabs
+  tabs=$(all_tabs)
+  if (( ! force )); then
+    existing=$(print -r -- "$tabs" | awk -F'\t' -v re="^${issue} ${AGENT_RE}\$" '$3 ~ re { print $3; exit }')
+    [[ -n "$existing" ]] && die "start: $issue is already running in tab \"$existing\" (pass --force to start another)" 4
+  fi
   session_id=$("$REX" ls --json | "$JQ" -r --arg l "$SESSION" \
     '.sessions[] | select(.label == $l) | .session_id' | head -n1)
-  if [[ -n "$session_id" ]] && (( ! force )); then
-    existing=$("$REX" session inspect "$session_id" --json | "$JQ" -r --arg p "$issue " \
-      '[.windows[] | select((.label // "") | startswith($p)) | .label] | first // empty')
-    [[ -n "$existing" ]] && die "start: $issue is already running in tab \"$existing\" (pass --force to start another)" 4
+  if [[ -z "$session_id" ]]; then
+    # An agent may have renamed the session. Reuse the one holding kickoff tabs.
+    session_id=$(print -r -- "$tabs" | awk -F'\t' -v re="^[A-Z][A-Z0-9]*-[0-9]+ ${AGENT_RE}\$" '$3 ~ re { print $1; exit }')
+    [[ -n "$session_id" ]] && "$REX" session rename "$session_id" "$SESSION" >/dev/null
   fi
   if [[ -z "$session_id" ]]; then
     out=$("$REX" new "$SESSION" --window "$label" -c "$dir" --shell=none --json -- "${run[@]}") \

@@ -40,7 +40,9 @@ From any Claude Code or Codex session on this Mac, including one you reach from 
 /kickoff JAS-12 JAS-14 --focus # start two, and show the new tab in the Rex apps
 ```
 
-For each issue, the skill fetches the issue and its comments, writes them into a prompt, and runs [`linear-kickoff`](linear-kickoff) `start`. That opens a tab named like `JAS-12 codex` in the Rex session `linear`, without taking focus from the dispatcher tab, and runs `linear-rex --agent NAME` there. Then it moves the issue to In Progress. If a tab for the issue is already open, it skips the issue unless you pass `--force`.
+For each issue, the skill fetches the issue and its comments, writes them into a prompt, and runs [`linear-kickoff`](linear-kickoff) `start`. That opens a tab named like `JAS-12 codex` in the Rex session `linear`, without taking focus from the dispatcher tab, and runs `linear-rex --agent NAME` there. Then it moves the issue to In Progress. If a tab for the issue is already open in any Rex session, it skips the issue unless you pass `--force`.
+
+Rex's session-start hook asks each agent to rename its session, which would split the shared `linear` session. `linear-kickoff start` adds a line to the prompt asking the agent to keep the label. If an agent renames it anyway, the next `start` finds the session by its kickoff tabs and renames it back to `linear`.
 
 `linear-kickoff repo` finds the repo for an issue. It looks up the issue's project, then its team, in `~/.config/linear-rex/repos.json`, then matches the issue's GitHub links against the `origin` remotes in `~/Repos`. When nothing matches, the skill asks which repo to use and saves the answer with `linear-kickoff remember`:
 
