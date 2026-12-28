@@ -6,7 +6,7 @@
 set -euo pipefail
 
 local_device="mini5"
-sonos_room="Play Pair"
+sonos_room="Play"  # Must match the room name in the Sonos app.
 
 if [[ $# -ne 0 ]]; then
   echo "Usage: spotswap" >&2
@@ -19,6 +19,12 @@ for dependency in spotify_player sonos python3; do
     exit 1
   fi
 done
+
+# Use the saved speaker address; if that fails (for example, the speaker's IP
+# address changed), rediscover the speakers once and retry.
+sonos_cmd() {
+  sonos -l "$sonos_room" "$@" 2>/dev/null || sonos -l -r "$sonos_room" "$@"
+}
 
 # Playback state includes restricted Sonos devices omitted by the devices list.
 refresh_playback() {
@@ -59,11 +65,11 @@ start_time=$(python3 -c 'import time; print(int(time.time()*1000))')
 case "$current_device" in
   "$local_device")
     target=$sonos_room
-    if [[ "$(sonos -l "$sonos_room" get_channel)" != "Spotify" ]]; then
+    if [[ "$(sonos_cmd get_channel)" != "Spotify" ]]; then
       echo "Select '$sonos_room' in Spotify once to establish its Spotify session, then retry." >&2
       exit 1
     fi
-    sonos -l "$sonos_room" play
+    sonos_cmd play
     ;;
   "$sonos_room")
     target=$local_device
@@ -101,7 +107,7 @@ for attempt in {1..10}; do
       action=play
       [[ "$original_state" == paused ]] && action=pause
       if [[ "$target" == "$sonos_room" ]]; then
-        sonos -l "$sonos_room" "$action"
+        sonos_cmd "$action"
       else
         spotify_player -o api_rate_limit_retries=0 playback "$action" >/dev/null
       fi
